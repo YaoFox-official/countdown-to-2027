@@ -1,0 +1,260 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>2027 跨年倒數</title>
+<style>
+html,body{margin:0;height:100%;overflow:hidden;background:#fff}
+canvas{display:block}
+#info{position:fixed;left:0;right:0;bottom:calc(14px + env(safe-area-inset-bottom));text-align:center;font:14px/1.6 system-ui,sans-serif;color:#667}
+</style>
+</head>
+<body>
+<div id="info">網路校時中…</div>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+<script>
+const TARGET = new Date('2027-01-01T00:00:00+08:00').getTime(); // 台灣時間
+const info = document.getElementById('info');
+
+/* ---------- 網路對時：只用 performance.now() 計時，不讀系統時鐘 ---------- */
+let offset = null, testOffset = null, source = '';
+const SOURCES = [
+  ['Cloudflare','https://www.cloudflare.com/cdn-cgi/trace', async r => +/ts=([\d.]+)/.exec(await r.text())[1]*1000],
+  ['timeapi.io','https://timeapi.io/api/time/current/zone?timeZone=UTC', async r => Date.parse((await r.json()).dateTime.slice(0,23)+'Z')],
+  ['WorldTimeAPI','https://worldtimeapi.org/api/timezone/Etc/UTC', async r => Date.parse((await r.json()).utc_datetime)]
+];
+if (location.protocol.startsWith('http'))
+  SOURCES.push(['網站伺服器', location.href, async r => Date.parse(r.headers.get('date'))+500]);
+let syncing = false, timer;
+async function sync(){
+  if (syncing) return; syncing = true; clearTimeout(timer);
+  const got = (await Promise.all(SOURCES.map(async ([name,url,parse]) => {
+    const c = new AbortController(), k = setTimeout(()=>c.abort(), 4000);
+    try {
+      const t0 = performance.now(), r = await fetch(url,{cache:'no-store',signal:c.signal});
+      const t1 = performance.now(), t = await parse(r);
+      if (!r.ok || !isFinite(t)) return null;
+      // 伺服器 Date 標頭只精確到秒，排序時加罰分
+      return {name, off:t-(t0+t1)/2, score:t1-t0+(name==='網站伺服器'?5000:0)};
+    } catch(e){ return null } finally { clearTimeout(k) }
+  }))).filter(Boolean).sort((a,b)=>a.score-b.score);
+  if (got.length){ offset = got[0].off; source = got[0].name; }
+  syncing = false;
+  timer = setTimeout(sync, got.length ? 60000 : 5000);
+}
+sync();
+document.addEventListener('visibilitychange', ()=>{ if(!document.hidden) sync() });
+
+/* ---------- 場景與 3 渲 2 材質 ---------- */
+const scene = new THREE.Scene(), cam = new THREE.PerspectiveCamera(35,1,.1,500);
+const ren = new THREE.WebGLRenderer({antialias:true, alpha:true});
+ren.setPixelRatio(Math.min(devicePixelRatio,2));
+document.body.prepend(ren.domElement);
+let viewW, viewH;
+function resize(){
+  ren.setSize(innerWidth,innerHeight); cam.aspect = innerWidth/innerHeight; cam.updateProjectionMatrix();
+  viewH = 2*60*Math.tan(35*Math.PI/360); viewW = viewH*cam.aspect;
+}
+addEventListener('resize', resize); resize();
+scene.add(new THREE.AmbientLight(0xffffff,.45));
+const sun = new THREE.DirectionalLight(0xffffff,.7); sun.position.set(-4,6,8); scene.add(sun);
+const grad = new THREE.DataTexture(new Uint8Array([130,130,130,200,200,200,255,255,255]),3,1,THREE.RGBFormat);
+grad.minFilter = grad.magFilter = THREE.NearestFilter; grad.needsUpdate = true;
+const toon = c => new THREE.MeshToonMaterial({color:c, gradientMap:grad});
+const ink = new THREE.MeshBasicMaterial({color:0x1d2142, side:THREE.BackSide});
+
+/* ---------- 自製立體字型：每個字固定寬度，不會抖動 ---------- */
+const F = {
+ '0':'10 30 41 45 36 16 05 01 10','1':'14 26 20;10 30','2':'05 16 36 45 44 00 40','3':'06 46 23 33 42 41 30 10 01',
+ '4':'30 36 02 42','5':'46 06 03 33 42 41 30 00','6':'36 16 05 01 10 30 41 42 33 03','7':'06 46 10',
+ '8':'13 04 05 16 36 45 44 33 13 02 01 10 30 41 42 33','9':'10 30 41 45 36 16 05 04 13 43',
+ H:'00 06;40 46;03 43',A:'00 04 26 44 40;02 42',P:'00 06 36 45 44 33 03',Y:'06 23 46;23 20',
+ N:'00 06 40 46',E:'46 06 00 40;03 33',W:'06 10 23 30 46',R:'00 06 36 45 44 33 03;23 40','-':'13 33'
+};
+const cache = {}, up = new THREE.Vector3(0,1,0);
+const geo = (k,f) => cache[k] || (cache[k]=f());
+function glyph(ch, mat){
+  const g = new THREE.Group(), r = /\d|-/.test(ch) ? .55 : .48;
+  const add = (ge,p,q) => { const m = new THREE.Mesh(ge[0],mat), o = new THREE.Mesh(ge[1],ink);
+    for (const x of [m,o]){ x.position.copy(p); if(q) x.quaternion.copy(q); g.add(x) } };
+  const ball = p => add(geo('s'+r,()=>[new THREE.SphereGeometry(r,16,12), new THREE.SphereGeometry(r+.18,16,12)]), p);
+  if (ch===':'){ ball(new THREE.Vector3(0,1.3,0)); ball(new THREE.Vector3(0,-1.3,0)); return g; }
+  for (const line of (F[ch]||'').split(';')){
+    const pts = line.split(' ').filter(Boolean).map(s=>new THREE.Vector3(+s[0]-2, +s[1]-3, 0));
+    pts.forEach((p,i)=>{ ball(p); if(!i) return;
+      const d = p.clone().sub(pts[i-1]), L = d.length();
+      add(geo('c'+r+'_'+L,()=>[new THREE.CylinderGeometry(r,r,L,16,1,true), new THREE.CylinderGeometry(r+.18,r+.18,L,16,1,true)]),
+          p.clone().add(pts[i-1]).multiplyScalar(.5), new THREE.Quaternion().setFromUnitVectors(up,d.normalize()));
+    });
+  }
+  return g;
+}
+
+const textRoot = new THREE.Group(); scene.add(textRoot);
+const main = toon(0x4a5bd4);
+const rainbow = [0xff4f6d,0xff9f1c,0xf7c600,0x20b978,0x1d9bf0,0x8b5cf6].map(toon);
+let slots = [], layout = '', textW = 1, textH = 8;
+const adv = c => c===':' ? 2.6 : c===' ' ? 3 : 5.7;
+function setText(lines, party){
+  const key = party+lines.map(l=>l.replace(/[\d-]/g,'0')).join('|');
+  if (key!==layout){
+    layout = key; slots = []; textRoot.clear(); textW = 0;
+    lines.forEach((line,row)=>{
+      const w = [...line].reduce((s,c)=>s+adv(c),0), big = party && !row;
+      const sc = big ? 2.1 : 1, y = !party ? 0 : (big ? 7 : -7-(row-1)*9) - (lines.length>2 ? -2.6 : 1.9);
+      textW = Math.max(textW,w*sc); let x = -w/2;
+      [...line].forEach((c,i)=>{
+        const holder = new THREE.Group(); holder.position.set((x+adv(c)/2)*sc,y,0); x += adv(c);
+        holder.scale.setScalar(sc); textRoot.add(holder);
+        slots.push({holder, ch:null, t:0, i:slots.length, mat: party ? rainbow[i%6] : main, row, col:i});
+      });
+    });
+    textH = !party ? 8 : 26 + (lines.length-2)*9;
+  }
+  for (const s of slots){ const c = lines[s.row][s.col];
+    if (c!==s.ch){ s.ch = c; s.t = 0; s.holder.clear(); s.holder.add(glyph(c,s.mat)); } }
+}
+
+/* ---------- 裝飾：漂浮積木、光環 ---------- */
+function outlined(ge, color, k){ const m = new THREE.Mesh(ge,toon(color)), o = new THREE.Mesh(ge,ink); o.scale.setScalar(k); m.add(o); return m; }
+const shapes = [new THREE.IcosahedronGeometry(1,0), new THREE.OctahedronGeometry(1.1), new THREE.BoxGeometry(1.3,1.3,1.3)];
+const floaters = Array.from({length:22},(_,i)=>{
+  const m = outlined(shapes[i%3], [0xaecbff,0xffc2d1,0xbdebd0,0xffe29a][i%4], 1.12);
+  m.userData = {x:Math.random()-.5, y:Math.random(), z:-12-Math.random()*25, v:.01+Math.random()*.025};
+  scene.add(m); return m;
+});
+const rings = [0,1,2].map(i=>{
+  const ge = new THREE.TorusGeometry(1,.012,8,120), m = new THREE.Mesh(ge,toon(0x4a5bd4));
+  m.visible = false; scene.add(m); return m;
+});
+const wave = new THREE.Mesh(new THREE.TorusGeometry(1,.03,8,96), toon(0xff4f6d)); wave.position.z=-3; scene.add(wave);
+
+/* ---------- 粒子與煙火（實例化繪製） ---------- */
+const MAX = 2400, dot = new THREE.IcosahedronGeometry(1,0);
+const fill = new THREE.InstancedMesh(dot, toon(0xffffff), MAX), edge = new THREE.InstancedMesh(dot, ink, MAX);
+const dummy = new THREE.Object3D(), col = new THREE.Color();
+for (let i=0;i<MAX;i++) fill.setColorAt(i,col);
+fill.frustumCulled = edge.frustumCulled = false; scene.add(fill, edge);
+let parts = [];
+function P(x,y,z,vx,vy,vz,size,life,color,g,extra){ if(parts.length<MAX) parts.push({x,y,z,vx,vy,vz,size,life,max:life,color,g,...extra}); }
+const COLORS = [0xff3864,0xff9f1c,0xf7c600,0x18b86b,0x1687f0,0x8b4cf6,0xf04ec4];
+const pick = () => COLORS[Math.random()*COLORS.length|0];
+function burst(x,y,z,color,n,speed){
+  for (let i=0;i<n;i++){
+    const u = Math.random()*2-1, a = Math.random()*6.283, s = speed*(.75+Math.random()*.25), h = Math.sqrt(1-u*u);
+    P(x,y,z, h*Math.cos(a)*s, u*s, h*Math.sin(a)*s*.5, .3+Math.random()*.2, 1.3+Math.random()*.7, color, 6, {trail:i%3===0});
+  }
+}
+function rocket(){
+  const x = (Math.random()-.5)*viewW*.95;
+  P(x,-viewH/2-2,-8, (Math.random()-.5)*3, Math.sqrt(2*14*viewH*(.6+Math.random()*.35)),0, .4, 9, pick(), 14, {rocket:true,trail:true});
+}
+function stepParts(dt){
+  const list = parts; parts = [];
+  for (const p of list){
+    p.life -= dt; p.vy -= p.g*dt;
+    if (!p.rocket && p.g===6){ const d = Math.pow(.25,dt); p.vx*=d; p.vy*=d; p.vz*=d; }
+    p.x += p.vx*dt; p.y += p.vy*dt; p.z += p.vz*dt;
+    if (p.rocket && p.vy<=1){ const c = p.color; burst(p.x,p.y,p.z,c,90,17); burst(p.x,p.y,p.z,pick(),40,9); continue; }
+    if (p.life<=0) continue;
+    if (p.trail && Math.random()<dt*22) P(p.x,p.y,p.z,0,0,0,p.size*.55,.35,p.color,1);
+    parts.push(p);
+  }
+  parts.forEach((p,i)=>{
+    const s = p.size*Math.min(1,p.life/p.max*2);
+    dummy.position.set(p.x,p.y,p.z); dummy.rotation.set(p.life*3,p.life*2,0);
+    dummy.scale.setScalar(s); dummy.updateMatrix(); fill.setMatrixAt(i,dummy.matrix);
+    dummy.scale.setScalar(s*1.28); dummy.updateMatrix(); edge.setMatrixAt(i,dummy.matrix);
+    fill.setColorAt(i,col.setHex(p.color));
+  });
+  fill.count = edge.count = parts.length;
+  fill.instanceMatrix.needsUpdate = edge.instanceMatrix.needsUpdate = fill.instanceColor.needsUpdate = true;
+}
+
+/* ---------- T + E + S 測試 ---------- */
+const TESTS = [3603, 603, 303, 63, 13], down = new Set(); let testIdx = -1, latched = false;
+addEventListener('keydown', e=>{
+  if (e.code==='Escape'){ testOffset = null; testIdx = -1; return; }
+  down.add(e.code);
+  if (!latched && ['KeyT','KeyE','KeyS'].every(k=>down.has(k))){
+    latched = true; testIdx = (testIdx+1)%TESTS.length;
+    testOffset = TARGET - TESTS[testIdx]*1000 - performance.now();
+    parts = [];
+  }
+});
+addEventListener('keyup', e=>{ down.delete(e.code); latched = false; });
+addEventListener('blur', ()=>{ down.clear(); latched = false; });
+
+/* ---------- 主迴圈 ---------- */
+const THEME = [0x4a5bd4,0x0798b8,0x8b4cf6,0xf2621f,0xff3864];
+let last = performance.now(), prevSec = null, prevStage = 0, shock = 9, shake = 0, nextRocket = 0;
+const pad = n => String(n).padStart(2,'0');
+function frame(now){
+  requestAnimationFrame(frame);
+  const dt = Math.min((now-last)/1000,.05); last = now; const t = now/1000;
+  const off = testOffset ?? offset;
+  const ms = off===null ? null : TARGET-(performance.now()+off);
+  const sec = ms===null ? null : Math.ceil(ms/1000);
+  const party = ms!==null && ms<=-1000;
+  const stage = sec===null || party ? 0 : sec<=10 ? 4 : sec<=60 ? 3 : sec<=300 ? 2 : sec<=600 ? 1 : 0;
+
+  if (ms===null) setText(['--:--:--'],false);
+  else if (party) setText(innerWidth<innerHeight ? ['2027','HAPPY','NEW YEAR'] : ['2027','HAPPY NEW YEAR'], true);
+  else { const s = Math.max(0,sec), h = s/3600|0, m = s/60%60|0;
+    setText([ s>=3600 ? `${pad(h)}:${pad(m)}:${pad(s%60)}` : s>=60 ? `${pad(m)}:${pad(s%60)}` : pad(s) ], false); }
+
+  if (sec!==prevSec && sec!==null && !party){
+    if (stage===4){ shock = 0; shake = 1; main.color.setHex(COLORS[Math.max(0,sec)%7]);
+      for (let i=0;i<4+(10-sec)/3;i++) burst((Math.random()-.5)*viewW*.8,(Math.random()-.5)*viewH*.8,-8,pick(),24,12); }
+    if (stage===3) shock = 0;
+  }
+  if (stage>prevStage) burst(0,0,-4,THEME[stage],160,28);
+  prevSec = sec; prevStage = stage;
+  if (stage<4) main.color.lerp(col.setHex(THEME[stage]), .08);
+
+  // 文字大小與每秒動態
+  const widthUse = party ? .9 : stage===4 ? .5 : .82;
+  const fit = Math.min(viewW*widthUse/textW, viewH*(party?.75:stage===4?.62:.36)/textH);
+  const beat = stage>=3 && ms>0 ? Math.pow(1-((-ms%1000+1000)%1000)/1000, 6) : 0;
+  textRoot.scale.setScalar(fit*(1+beat*.09));
+  textRoot.rotation.set(Math.sin(t*.7)*.08-.08, Math.sin(t*.5)*.16, 0);
+  for (const s of slots){
+    s.t += dt; const k = Math.min(1,s.t/.4), e = 1+2.7*Math.pow(k-1,3)+1.7*Math.pow(k-1,2); // easeOutBack
+    const g = s.holder.children[0]; if(!g) continue;
+    g.rotation.set(0,0,0); g.scale.setScalar(1); g.position.y = 0;
+    if (party){ g.position.y = Math.sin(t*3+s.i*.5)*.5; g.rotation.y = Math.sin(t*2+s.i*.4)*.35; g.scale.setScalar(Math.max(.01,e)); }
+    else if (stage===4) g.scale.setScalar(1+(1-e)*1.4);
+    else if (stage===3){ g.rotation.y = (1-e)*6.283; g.scale.setScalar(.6+.4*e); }
+    else if (stage) g.rotation.x = (e-1)*1.57;
+    else g.scale.setScalar(.85+.15*e);
+  }
+
+  rings.forEach((r,i)=>{
+    r.visible = stage>i || (stage===4);
+    r.material.color.copy(main.color);
+    r.scale.setScalar(Math.min(viewW,viewH)*(.4+i*.035)); r.position.z = -6;
+    r.rotation.set(Math.sin(t*(.6+i*.3)+i*2)*.9, t*(.3+i*.25)*stage*.5, 0);
+  });
+  shock += dt; wave.visible = shock<.7; wave.material.color.copy(main.color);
+  wave.scale.set(1+shock*viewW*.9, 1+shock*viewW*.9, 1);
+  const speed = 1+stage*stage*.6;
+  for (const m of floaters){ const u = m.userData, k = (60-u.z)/60;
+    u.y = (u.y+u.v*speed*dt*2)%1;
+    m.position.set(u.x*viewW*k+Math.sin(t+u.z), (u.y-.5)*viewH*k*1.2, u.z);
+    m.rotation.x += dt*u.v*20*speed; m.rotation.y += dt*u.v*14*speed;
+  }
+  if (stage>=2 && Math.random()<dt*(stage-1)*18)
+    P((Math.random()-.5)*viewW,-viewH/2-1,-5, 0,7+Math.random()*9,0, .25,3, pick(), 0);
+  if (party && (nextRocket-=dt)<=0){ rocket(); if(Math.random()<.4) rocket(); nextRocket = .35+Math.random()*.35; }
+  stepParts(dt);
+
+  shake *= Math.pow(.01,dt);
+  cam.position.set((Math.random()-.5)*shake, (Math.random()-.5)*shake, 60);
+  info.hidden = offset!==null || testOffset!==null; // 對時完成或測試中就隱藏小字
+  ren.render(scene,cam);
+}
+requestAnimationFrame(frame);
+</script>
+</body>
+</html>
