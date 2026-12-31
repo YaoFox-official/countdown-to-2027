@@ -1,0 +1,276 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>2027 跨年倒數</title>
+<link href="https://fonts.googleapis.com/css2?family=Jost:wght@600&display=swap" rel="stylesheet">
+<style>
+*{margin:0;padding:0;box-sizing:border-box}
+html,body{height:100%;overflow:hidden;background:#fff;color:#14183a;font-family:Jost,Futura,"Century Gothic",system-ui,sans-serif;font-weight:600}
+canvas{position:fixed;inset:0;width:100%;height:100%}
+main{position:fixed;inset:0;display:grid;place-content:center;justify-items:center}
+#time{display:flex;font-size:18vw;line-height:1;white-space:nowrap;transition:color .6s}
+#time.ss{font-size:min(38vw,56vh)}
+#time.mm{font-size:24vw}
+/* 每個數字放進固定寬度的格子，避免抖動 */
+#time span{display:inline-block;width:.66em;text-align:center}
+#time span.c{width:.34em;transform:translateY(-.06em)}
+#end{display:none;text-align:center;line-height:1.05}
+#end b{display:block;font-size:min(30vw,42vh);color:#e8294f}
+#end i{display:block;font-style:normal;font-size:min(7.4vw,10vh)}
+.show b{animation:in 1.2s .5s both cubic-bezier(.2,1.5,.4,1)}
+.show i{animation:in 1.2s .9s both cubic-bezier(.2,1.5,.4,1)}
+@keyframes in{from{opacity:0;transform:scale(.3)}}
+#msg{position:fixed;left:0;right:0;bottom:6vh;text-align:center;font-size:max(15px,2vw);opacity:.65}
+</style>
+</head>
+<body>
+<canvas id="cv"></canvas>
+<main>
+  <div id="time"></div>
+  <div id="end"><b>2027</b><i>HAPPY NEW YEAR</i></div>
+</main>
+<div id="msg">網路對時中…</div>
+<script>
+// 目標時間：台灣時間 (UTC+8)，要改時區改這行
+const TARGET = Date.parse('2027-01-01T00:00:00+08:00');
+const $ = id => document.getElementById(id);
+const cv = $('cv'), g = cv.getContext('2d'), timeEl = $('time'), msg = $('msg');
+
+/* ---------- 網路對時 ---------- */
+const sources = [
+  ['https://www.cloudflare.com/cdn-cgi/trace', t => +t.match(/ts=([\d.]+)/)[1]*1000],
+  ['https://1.1.1.1/cdn-cgi/trace',            t => +t.match(/ts=([\d.]+)/)[1]*1000],
+  ['https://time.akamai.com/?ms',              t => parseFloat(t)*1000],
+  ['https://timeapi.io/api/time/current/zone?timeZone=Etc%2FUTC',
+                                               t => Date.parse(JSON.parse(t).dateTime.slice(0,23)+'Z')]
+];
+let base = null, syncing = false;   // 現在時間 = base + performance.now()
+async function sample([url, parse]){
+  const ac = new AbortController(), timer = setTimeout(()=>ac.abort(), 4000);
+  try{
+    const p0 = performance.now();
+    const r = await fetch(url, {cache:'no-store', signal:ac.signal});
+    const text = await r.text(), p1 = performance.now();
+    const server = parse(text);
+    if(!r.ok || !(server > 1.7e12)) throw 0;
+    return {base: server - (p0+p1)/2, rtt: p1-p0};
+  } finally { clearTimeout(timer); }
+}
+async function sync(){
+  if(syncing) return; syncing = true;
+  for(const s of sources){
+    const got = [];
+    for(let i=0;i<4;i++){ try{ got.push(await sample(s)) }catch(e){} if(!got.length) break; }
+    if(got.length){
+      got.sort((a,b)=>a.rtt-b.rtt);      // 取延遲最低的一次
+      base = got[0].base; syncing = false;
+      msg.textContent = '已完成網路對時'; setTimeout(()=>{ if(!test) msg.textContent='' }, 3000);
+      return;
+    }
+  }
+  syncing = false;
+  msg.textContent = base===null ? '無法對時，請檢查網路。10 秒後重試' : '';
+  if(base===null) setTimeout(sync, 10000);
+}
+sync(); setInterval(sync, 300000);
+document.addEventListener('visibilitychange', ()=>{ if(!document.hidden) sync() });
+
+/* ---------- 測試模式：同時按 T E S ---------- */
+const marks = [3604, 604, 304, 64, 14];
+let test = null, step = -1, armed = true;
+const down = new Set();
+addEventListener('keydown', e=>{
+  if(e.code==='Escape') return stopTest();
+  down.add(e.code);
+  if(armed && ['KeyT','KeyE','KeyS'].every(k=>down.has(k))){
+    armed = false; step++;
+    if(step >= marks.length) return stopTest();
+    test = performance.now() + marks[step]*1000;
+    msg.textContent = `測試 ${step+1}/${marks.length}（再按 T+E+S 跳下一段，Esc 返回）`;
+    reset();
+  }
+});
+addEventListener('keyup', e=>{ down.delete(e.code); if(!down.size) armed = true });
+addEventListener('blur', ()=>{ down.clear(); armed = true });
+function stopTest(){ test = null; step = -1; msg.textContent=''; reset() }
+
+/* ---------- 特效 ---------- */
+let W, H, parts = [], rings = [], rockets = [];
+function resize(){
+  const d = Math.min(devicePixelRatio||1, 2);
+  W = innerWidth; H = innerHeight; cv.width = W*d; cv.height = H*d; g.setTransform(d,0,0,d,0,0);
+}
+addEventListener('resize', resize); resize();
+
+const COLORS = ['#e8294f','#ff8a00','#f5b700','#00a88f','#2364e8','#8b3fe0'];
+const rand = (a,b)=>a+Math.random()*(b-a), pick = a=>a[Math.random()*a.length|0];
+const ring = (color, width=4, life=1.4, delay=0) => rings.push({color,width,life,age:-delay});
+function burst(x,y,n,speed,color,type='dot'){
+  for(let i=0;i<n;i++){
+    const a = i/n*6.283 + rand(-.1,.1), v = speed*rand(.5,1);
+    parts.push({x,y,vx:Math.cos(a)*v,vy:Math.sin(a)*v,age:0,life:rand(1.1,2),
+      color:color||pick(COLORS),type,size:rand(4,9),rot:rand(0,6),trail:[]});
+  }
+}
+const floaters = Array.from({length:60}, ()=>({x:Math.random(),y:Math.random(),s:rand(6,22),v:rand(.02,.07),k:Math.random()*3|0}));
+
+let stage = -1, lastSec = null, ended = null, banner = null, nextRocket = 0;
+function reset(){
+  stage=-1; lastSec=null; ended=null; banner=null; parts=[]; rings=[]; rockets=[];
+  $('end').style.display='none'; $('end').className=''; timeEl.style.display='flex';
+}
+
+let shown = '';
+function setTime(sec){
+  const p = n=>String(n).padStart(2,'0');
+  const h = sec/3600|0, m = sec%3600/60|0, s = sec%60;
+  const str = sec>=3600 ? `${p(h)}:${p(m)}:${p(s)}` : sec>=60 ? `${p(m)}:${p(s)}` : String(s);
+  if(str===shown) return; shown = str;
+  timeEl.className = sec<60?'ss':sec<3600?'mm':'';
+  timeEl.innerHTML = [...str].map(c=>`<span class="${c===':'?'c':''}">${c}</span>`).join('');
+}
+
+function onSecond(sec){
+  const s = sec<=10?4 : sec<=60?3 : sec<=300?2 : sec<=600?1 : 0;
+  if(s!==stage){
+    const first = stage<0; stage = s;
+    const color = ['#14183a','#2364e8','#ff6a3d','#e8294f','#14183a'][s];
+    timeEl.style.color = color;
+    if(s && !first){
+      banner = {color, t:0};
+      for(let i=0;i<3;i++) ring(color, 14-i*4, 1.6, i*.18);
+      burst(W/2,H/2,30+s*20,500,null,'tri');
+    }
+  }
+  if(s===1 && sec%10===0) ring('#2364e8',3);
+  if(s===2 && sec%2===0) ring(pick(['#ff6a3d','#f5b700']),5);
+  if(s===3){ ring('#e8294f',7); burst(W/2,H/2,18,420,null,'tri') }
+  if(s===4){
+    const c = COLORS[sec%6];
+    timeEl.style.color = c;
+    ring(c,34,1); ring(c,8,1.3,.12);
+    burst(W/2,H/2,50+(10-sec)*9,700,null,'box');
+  }
+  if(s>=3) timeEl.animate(
+    [{transform:`scale(${s===4?1.7:1.18}) rotate(${s===4?(sec%2?5:-5):0}deg)`,opacity:.3},{transform:'none',opacity:1}],
+    {duration:s===4?550:400, easing:'cubic-bezier(.2,1.4,.4,1)'});
+}
+
+function finale(){
+  ended = 0; timeEl.style.display='none'; banner=null;
+  $('end').style.display='block'; $('end').className='show';
+  COLORS.forEach((c,i)=>ring(c,30-i*3,2,i*.1));
+  burst(W/2,H/2,240,1100,null,'box');
+  nextRocket = 1;
+}
+
+function shape(x,y,size,type,rot){
+  g.save(); g.translate(x,y); g.rotate(rot); g.beginPath();
+  if(type==='tri'){ g.moveTo(0,-size); g.lineTo(size,size*.8); g.lineTo(-size,size*.8) }
+  else if(type==='box') g.rect(-size,-size*.45,size*2,size*.9);
+  else g.arc(0,0,size*.7,0,6.283);
+  g.closePath(); g.fill(); g.restore();
+}
+
+function draw(t, dt, remain){
+  g.clearRect(0,0,W,H);
+  const cx=W/2, cy=H/2, R=Math.min(W,H)*.44, s=Math.max(stage,0);
+  g.lineCap='round';
+  if(ended===null){
+    // 漂浮幾何：階段越高越多、越快
+    g.globalAlpha = .13+s*.03;
+    floaters.slice(0,12+s*12).forEach((f,i)=>{
+      f.y -= f.v*dt*(1+s); if(f.y<-.05) f.y=1.05;
+      g.fillStyle = s?COLORS[i%6]:'#14183a';
+      shape(f.x*W, f.y*H, f.s, ['dot','tri','box'][f.k], t*.4+i);
+    });
+    if(s===3||s===4){          // 旋轉放射光
+      g.globalAlpha=.07;
+      const far=Math.hypot(W,H);
+      for(let i=0;i<18;i++){
+        const a=t*(s===4?.6:.15)+i*6.283/18;
+        g.fillStyle=COLORS[s===4?i%6:0]; g.beginPath(); g.moveTo(cx,cy);
+        g.arc(cx,cy,far,a,a+.14); g.fill();
+      }
+    }
+    // 秒針圓環
+    g.globalAlpha=.8; g.lineWidth=3+s*3;
+    const frac = 1-((remain/1000)%60)/60;
+    g.strokeStyle=['#14183a','#2364e8','#ff6a3d','#e8294f','#e8294f'][s];
+    g.beginPath(); g.arc(cx,cy,R,-1.571,-1.571+6.283*frac); g.stroke();
+    if(s>=2) for(let i=0;i<s*2;i++){   // 環繞弧線
+      g.strokeStyle=COLORS[i%6]; g.lineWidth=5;
+      const a=t*(i%2?-1:1)*(.3+s*.2)+i*1.3;
+      g.beginPath(); g.arc(cx,cy,R+14+i*9,a,a+.8); g.stroke();
+    }
+  }
+  rings = rings.filter(r=>(r.age+=dt)<r.life);
+  rings.forEach(r=>{
+    if(r.age<0) return;
+    const k=r.age/r.life, e=1-(1-k)**3;
+    g.globalAlpha=(1-k)*.8; g.strokeStyle=r.color; g.lineWidth=r.width*(1-k)+1;
+    g.beginPath(); g.arc(cx,cy,e*Math.hypot(W,H)*.6,0,6.283); g.stroke();
+  });
+  // 煙火
+  if(ended!==null){
+    ended+=dt; nextRocket-=dt;
+    if(nextRocket<0){
+      rockets.push({x:rand(.08,.92)*W, y:H+10, top:rand(.08,.5)*H, color:pick(COLORS)});
+      nextRocket = ended<12 ? rand(.12,.35) : rand(.4,.9);
+    }
+    rockets = rockets.filter(r=>{
+      r.y -= H*.9*dt;
+      g.globalAlpha=.8; g.strokeStyle=r.color; g.lineWidth=4;
+      g.beginPath(); g.moveTo(r.x,r.y); g.lineTo(r.x,r.y+40); g.stroke();
+      if(r.y>r.top) return true;
+      const v=Math.min(W,H)*rand(.55,.85);
+      burst(r.x,r.y,56,v,r.color,'line'); burst(r.x,r.y,28,v*.55,pick(COLORS),'line');
+      return false;
+    });
+  }
+  const drag = Math.exp(-1.8*dt);
+  parts = parts.filter(p=>(p.age+=dt)<p.life);
+  parts.forEach(p=>{
+    p.vx*=drag; p.vy=p.vy*drag+180*dt; p.x+=p.vx*dt; p.y+=p.vy*dt; p.rot+=dt*5;
+    g.globalAlpha=Math.min(1,(1-p.age/p.life)*2); g.fillStyle=g.strokeStyle=p.color;
+    if(p.type==='line'){
+      p.trail.push([p.x,p.y]); if(p.trail.length>9) p.trail.shift();
+      g.lineWidth=3.5; g.beginPath(); p.trail.forEach(q=>g.lineTo(...q)); g.stroke();
+      shape(p.x,p.y,4,'dot',0);
+    } else shape(p.x,p.y,p.size,p.type,p.rot);
+  });
+  if(banner){               // 階段轉場：斜切色帶掃過
+    banner.t+=dt/1.1;
+    const e=banner.t<.5 ? 4*banner.t**3 : 1-(-2*banner.t+2)**3/2;
+    g.fillStyle=banner.color;
+    [0,.09,.18].forEach((off,i)=>{
+      const x=(e*2.6-1.2-off)*W; g.globalAlpha=.85-i*.25;
+      g.beginPath(); g.moveTo(x,0); g.lineTo(x+W*.22,0); g.lineTo(x+W*.1,H); g.lineTo(x-W*.12,H); g.fill();
+    });
+    if(banner.t>=1) banner=null;
+  }
+  g.globalAlpha=1;
+}
+
+let prev = performance.now();
+function loop(p){
+  requestAnimationFrame(loop);
+  const dt = Math.max(0, Math.min((p-prev)/1000, .05)); prev = p;
+  const now = performance.now();
+  let remain = test!==null ? test-now : base!==null ? TARGET-(base+now) : null;
+  if(remain===null) return;
+  if(remain<=0){ if(ended===null) finale() }
+  else{
+    if(ended!==null) reset();
+    const sec = Math.ceil(remain/1000);
+    setTime(sec);
+    if(sec!==lastSec){ lastSec=sec; onSecond(sec) }
+  }
+  draw(now/1000, dt, Math.max(remain,0));
+}
+requestAnimationFrame(loop);
+</script>
+</body>
+</html>
